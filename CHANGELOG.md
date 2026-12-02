@@ -70,6 +70,57 @@ curl "https://purge.jsdelivr.net/gh/haoduck/jlc_tool@main/js/%E7%AB%8B%E5%88%9BP
 
 ---
 
+## 立创商城搜索助手
+
+安装 / 更新地址：
+
+<https://fastly.jsdelivr.net/gh/haoduck/jlc_tool@main/js/%E7%AB%8B%E5%88%9B%E5%95%86%E5%9F%8E%E6%90%9C%E7%B4%A2%E5%8A%A9%E6%89%8B.js>
+
+### v2.1.4
+
+修复搜索页「新人券 / 非新人券」一键多选品牌失效（点击无反应，品牌一个都不勾）。
+
+#### 失效原因
+
+立创把搜索页品牌筛选面板改成了 React 实现，脚本赖以工作的三个前提全部被打破：
+
+| # | 旧版假设 | 新版实际结构 |
+| --- | --- | --- |
+| 1 | 品牌项内是 `<label>`，点它即勾选 | 改为 `<button role="checkbox" value="品牌ID" aria-checked>` + 外层 `<label>` |
+| 2 | 选中状态靠脚本加的 `isNotNew` class 判断 | 点「多选」展开面板后 React 整体重渲染，class 全部丢失（实测 61 → 0） |
+| 3 | 品牌名按 `brandNamesProcess` 规范化后匹配 | 面板 `title` 与券数据 `couponTypeName` 对不上，改为按 `brandId` 匹配 |
+
+另外两个隐藏问题：
+
+- **同步连点会大面积丢失**：React 每次点击后重渲染，同步循环里连点 15 个只有 1 个生效，必须逐个点击并回查 `aria-checked` 校验。
+- **新人券判定整条失效**：券名称标记从 `<新人专享>` 改成了 `<品牌新人>` / `<商城新人>`，导致 `isNewCouponMap` 恒为 `Map(0)`，「新人券」按钮同样选不中（实测 310 张 1 元券里有 68 张新人券被漏判）。
+
+#### 修复
+
+- 新增 `Base.brandIdCouponMap`（品牌ID → 是否新人券），从券数据的 `brandIds` 字段建立，兼容 `"74,75"` 复合 ID。
+- `multiFilterBrand` 重写：遍历面板 `button[role=checkbox]`，按 `value`（brandId）匹配目标，命中后逐个点击，每次点击后重新按 brandId 定位并校验 `aria-checked === 'true'`，失败最多重试 3 次。
+- 新人券正则扩展为 `/<新人专享>|<品牌新人>|<商城新人>/`，同步修正 `Util.brandNameProcess` 对三种标记的品牌名提取。
+- `catalogBrandColor` 增加面板上色：按 brandId 给面板内品牌名加底色（`data-coupon-colored` 防重复），React 重渲染后会由 3 秒定时器自动补色。
+
+#### 实测验证
+
+无头 Chrome 加载真实页面 + 完整用户脚本（配 GM_* 兼容层）：
+
+| 页面 | 类型 | 应选 | 请求实际携带 | 缺失 | 多余 | 结果 |
+| --- | --- | --- | --- | --- | --- | --- |
+| `k=电阻`（570 个品牌） | 非新人券 | 73 | 73 | 0 | 0 | PASS |
+| `k=电阻`（570 个品牌） | 新人券 | 17 | 17 | 0 | 0 | PASS |
+
+判定标准是点击「确定」后 `overseas/search/*` 请求里 `brandId=` 的集合与应选集合完全一致。
+
+#### 已知限制
+
+- 依赖面板 `button[role=checkbox]` + `li[title]` 结构，立创再次重构需同步选择器。
+- 品牌多时（如「电阻」570 个）逐个点击加校验约需 8~10 秒，属预期。
+- 同一品牌同时存在新人券和非新人券时，优先按「非新人券」归类。
+
+---
+
 ## v1.3.3
 
 适配嘉立创 PCB 在线下单页（`www.jlc.com/newOrder`）新版页面结构。

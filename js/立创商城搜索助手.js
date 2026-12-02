@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         JLC_SHOP_SEARCH_TOOL_2.0
 // @namespace    http://tampermonkey.net/
-// @version      2.1.3
+// @version      2.1.4
 // @description  JLC_SHOP_SEARCH_TOOL_2.0.
 // @author       Lx
 // @match        https://so.szlcsc.com/global.html**
@@ -16,8 +16,10 @@
 // @grant        GM_addStyle
 // @connect      szlcsc.com
 // @license      MIT
-// @downloadURL https://update.greasyfork.org/scripts/537815/JLC_SHOP_SEARCH_TOOL_20.user.js
-// @updateURL https://update.greasyfork.org/scripts/537815/JLC_SHOP_SEARCH_TOOL_20.meta.js
+// @homepageURL  https://github.com/haoduck/jlc_tool
+// @supportURL   https://github.com/haoduck/jlc_tool/issues
+// @updateURL    https://fastly.jsdelivr.net/gh/haoduck/jlc_tool@main/js/%E7%AB%8B%E5%88%9B%E5%95%86%E5%9F%8E%E6%90%9C%E7%B4%A2%E5%8A%A9%E6%89%8B.js
+// @downloadURL  https://fastly.jsdelivr.net/gh/haoduck/jlc_tool@main/js/%E7%AB%8B%E5%88%9B%E5%95%86%E5%9F%8E%E6%90%9C%E7%B4%A2%E5%8A%A9%E6%89%8B.js
 // ==/UserScript==
 /**
  * Message 全局消息通知组件
@@ -790,6 +792,8 @@
          * 2、立创开发板
          * 3、50元德立品牌优惠
          * 4、<新人专享>15元芯声品牌优惠
+         * 5、<品牌新人>15元海旭品牌商品券
+         * 6、<商城新人>15元xxx品牌商品券
          * @param text
          */
         brandNameProcess: function (text) {
@@ -803,7 +807,7 @@
                     const t = /<.+>/g.exec(text)
                     if (t != null) {
                         replaceText = t[0].replace(/<|>/g, '')
-                        if (replaceText === '新人专享') {
+                        if (['新人专享', '品牌新人', '商城新人'].includes(replaceText)) {
                             replaceText = text.replace(/^.[^元]*元(.*)品牌.*$/, '$1')
                         }
                     } else {
@@ -942,6 +946,8 @@
         isNewCouponMap: new Map(),
         // 存放非新人券的map
         isNotNewCouponMap: new Map(),
+        // 品牌ID -> 是否新人券 的映射，用于筛选面板按 brandId 精确匹配
+        brandIdCouponMap: new Map(),
         // 搜索页获取每一行的元素
         getSearchRows: () => {
             const rows = $('div.product-group-leader section, div.group section');
@@ -987,6 +993,27 @@
          * list.szlcsc.com/catalog
          */
         static catalogBrandColor() {
+            // 品牌筛选面板（新版 React 结构）：<li title="品牌名"><label><button role="checkbox" value="品牌ID">
+            // 面板每次展开都会重新渲染，旧的 isNew/isNotNew class 会丢失，
+            // 因此这里按 brandId 直接给面板内的品牌名加色，不依赖类名残留。
+            const $panelBtns = $('li > label > button[role="checkbox"]').filter(function () {
+                return !!$(this).closest('li[title]').length;
+            });
+            if ($panelBtns.length > 0) {
+                $panelBtns.each(function () {
+                    const brandId = String($(this).attr('value') || '').trim();
+                    const isNew = Base.brandIdCouponMap.get(brandId);
+                    if (isNew === undefined) return;
+                    const $text = $(this).closest('li').find('div.truncate').first();
+                    if ($text.length === 0) return;
+                    if ($text.attr('data-coupon-colored') === '1') return;
+                    $text.attr('data-coupon-colored', '1').css({
+                        "background-color": isNew ? '#00bfffb8' : '#7fffd4b8'
+                    }).addClass(isNew ? 'isNew' : 'isNotNew');
+                });
+            }
+
+            // 列表页品牌上色（原有逻辑保留）
             const brands = Array.from(Base.allOneCouponMap.entries());
             let index = 0;
 
@@ -1018,24 +1045,98 @@
 
         /**
          * 筛选条件：多选品牌
+         * 新版品牌筛选面板由 React 渲染，一次最多渲染全部品牌（内部滚动），
+         * 每个品牌项结构为：<li title="品牌名"><label><button role="checkbox" value="品牌ID" aria-checked="false">
+         * 因此不能再依赖旧版的 isNew/isNotNew class（点开面板后 React 会重渲染，class 全部丢失），
+         * 而应直接遍历面板内的 checkbox，用 brandId（button.value）匹配优惠券数据。
          * @param {*} isNew 是否新人券 true/false
          */
         async multiFilterBrand(isNew) {
-            $('li:contains("品牌"):contains("多选") div:contains("多选")').last().click();
+            // 1. 展开品牌多选面板
+            const $duoxuan = $('li:contains("品牌"):contains("多选") div:contains("多选")');
+            if ($duoxuan.length === 0) {
+                window.$message && window.$message.error('未找到品牌「多选」入口，页面结构可能已变更');
+                return;
+            }
+            $duoxuan.last().click();
             await Util.sleep(3000);
-            const elementStr = isNew ? 'isNew' : 'isNotNew';
-            $(`.${elementStr}`).each(function () {
-                // 品牌名称
-                const brandNameOrigin = Util.brandNameProcess($(this).text().trim().trim());
-                if (Base.allOneCouponMap.has(brandNameOrigin)) {
-                    if (Base.allOneCouponMap.get(brandNameOrigin).isNew === isNew) {
-                        // 多选框选中
-                        $(this).find('label').click();
+
+            // 2. 等待面板中的 checkbox 渲染出来
+            const getPanelItems = () => $('li > label > button[role="checkbox"]')
+                .filter((i, el) => !!$(el).closest('li[title]').length);
+
+            for (let i = 0; i < 20 && getPanelItems().length === 0; i++) {
+                await Util.sleep(300);
+            }
+
+            const $btns = getPanelItems();
+            if ($btns.length === 0) {
+                window.$message && window.$message.error('品牌面板未渲染出可选项，请稍后重试');
+                return;
+            }
+
+            // 3. 先算出需要勾选的品牌ID列表（按 brandId 匹配，避免品牌名格式差异）
+            const targetIds = [];
+            $btns.each(function () {
+                const brandId = String($(this).attr('value') || '').trim();
+                if (!brandId) return;
+                // 优先用 brandId 匹配，回退到品牌名匹配
+                let matched = Base.brandIdCouponMap.get(brandId);
+                if (matched === undefined) {
+                    const brandName = Util.brandNameProcess($(this).closest('li').attr('title') || '');
+                    const coupon = Base.allOneCouponMap.get(brandName);
+                    if (coupon) matched = coupon.isNew;
+                }
+                if (matched === isNew) {
+                    targetIds.push(brandId);
+                }
+            });
+
+            if (targetIds.length === 0) {
+                window.$message && window.$message.info(isNew ? '当前结果中没有可用的新人券品牌' : '当前结果中没有可用的非新人券品牌');
+                return;
+            }
+
+            // 4. 逐个点击。React 重渲染会让同步连点大量失效（实测连点15个只生效1个），
+            //    所以每次点击后按 brandId 重新定位并校验状态，失败则重试。
+            let successCount = 0;
+            for (const brandId of targetIds) {
+                let done = false;
+                for (let attempt = 0; attempt < 3 && !done; attempt++) {
+                    const $btn = getPanelItems().filter((i, el) => String($(el).attr('value') || '').trim() === brandId);
+                    if ($btn.length === 0) break;
+                    const $checkbox = $btn.first();
+                    if ($checkbox.attr('aria-checked') === 'true') {
+                        done = true;
+                        break;
+                    }
+                    $checkbox[0].click();
+                    await Util.sleep(80);
+                    // 校验是否真的选中了
+                    const $verify = getPanelItems().filter((i, el) => String($(el).attr('value') || '').trim() === brandId);
+                    if ($verify.length > 0 && $verify.first().attr('aria-checked') === 'true') {
+                        done = true;
                     }
                 }
-            })
-            await Util.sleep(800);
-            $('button[data-need-query*="lcsc_vid="][data-spm-reset]:contains("确定")').click();
+                if (done) successCount++;
+            }
+
+            // 5. 点击确定
+            await Util.sleep(300);
+            const $confirm = $('button[data-need-query*="lcsc_vid="][data-spm-reset]:contains("确定")');
+            if ($confirm.length > 0) {
+                $confirm.last().click();
+            } else {
+                // 兜底：按文字找确定按钮
+                $('button:contains("确定")').last().click();
+            }
+
+            const label = isNew ? '新人券' : '非新人券';
+            if (successCount < targetIds.length) {
+                window.$message && window.$message.warning(`${label}：应选 ${targetIds.length} 个品牌，实际选中 ${successCount} 个`);
+            } else {
+                window.$message && window.$message.success(`${label}：已选中 ${successCount} 个品牌`);
+            }
         }
 
         /**
@@ -1110,8 +1211,20 @@
 
             // 处理单个优惠券
             const processItem = (couponItem, referenceMap, someCouponMapping) => {
-                // 是否新人券
-                const isNew = couponItem.couponName.includes("<新人专享>");
+                // 是否新人券：新版优惠券名称存在三种标记
+                // <新人专享>（旧版）、<品牌新人>、<商城新人>
+                const isNew = /<新人专享>|<品牌新人>|<商城新人>/.test(couponItem.couponName || '');
+                // 按品牌ID登记，供筛选面板精确匹配（brandIds 可能是 "74" 或 "74,75"）
+                String(couponItem.brandIds || '')
+                    .split(',')
+                    .map(s => s.trim())
+                    .filter(Boolean)
+                    .forEach(id => {
+                        // 同一品牌同时存在新人券和非新人券时，只要有一个非新人券就优先按非新人处理
+                        if (!Base.brandIdCouponMap.has(id) || Base.brandIdCouponMap.get(id) === true) {
+                            Base.brandIdCouponMap.set(id, isNew);
+                        }
+                    });
                 // 一些优惠券特殊处理
                 for (let key in someCouponMapping) {
                     if (couponItem.couponTypeName == key) {
