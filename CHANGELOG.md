@@ -76,6 +76,72 @@ curl "https://purge.jsdelivr.net/gh/haoduck/jlc_tool@main/js/%E7%AB%8B%E5%88%9BP
 
 <https://fastly.jsdelivr.net/gh/haoduck/jlc_tool@main/js/%E7%AB%8B%E5%88%9B%E5%95%86%E5%9F%8E%E6%90%9C%E7%B4%A2%E5%8A%A9%E6%89%8B.js>
 
+### v2.2.0
+
+新增：**分类页也支持「新人券 / 非新人券」一键多选品牌**（如 `https://list.szlcsc.com/catalog/11245.html`）。
+
+#### 背景
+
+此前该功能只在搜索页（`so.szlcsc.com/global.html`）可用。分类页的筛选区结构与搜索页完全不同：
+
+| | 搜索页 | 分类页 |
+| --- | --- | --- |
+| 入口 | `li` 里的「多选」文字按钮 | 品牌卡片头部的「更多」按钮 |
+| 面板 | 页面内展开的面板 | 全屏 `position:fixed` 弹窗「快速筛选」 |
+| 品牌 ID | `<button role="checkbox" value="品牌ID">` | 卡片自身的 `data-id="品牌ID"`（`button.value` 恒为 `on`） |
+| 品牌列表 | 全部渲染（可达 570 个） | 卡片内 `rc-virtual-list` 虚拟滚动只渲染约 10 个；弹窗内全部渲染 |
+| 提交 | `overseas/search` 的 `brandId=1,2,3` | `category/product` 的 `brandIdFilter="1$2$3"`（**美元符分隔**） |
+
+#### 实现
+
+新增 4 个分类页专用方法（与搜索页逻辑完全隔离，互不影响）：
+
+- `catalogBtnsRender()` — 在品牌筛选卡片头部渲染「新人券 / 非新人券」按钮。
+  卡片头部的 `h2` 写死了 `style="width:197px"`，直接塞按钮会把标题挤成 0 宽，
+  所以先把 h2 改成 `width:auto; flex:1 1 auto`，再让按钮换行排在第二行。
+- `getCatalogBrandCard()` / `getCatalogBrandDialog()` — 定位品牌卡片与「快速筛选」弹窗。
+- `catalogMultiFilterBrand(isNew)` — 点「更多」→ 等待弹窗 → 按 `data-id` 匹配
+  → 逐个勾选（每次回查 `aria-checked`，失败重试 3 次）→ 点「应用筛选」。
+- `closeCatalogDialog()` — 无匹配品牌时关闭弹窗，避免挡住页面。
+
+启动逻辑拆分为 `catalogStart()` 与 `searchStart()` 两个分支：分类页只做
+「取券数据 + 渲染按钮 + 定时上色」，不再执行搜索页的 `appendLeftRowBtns` /
+`appendSearchTbBtn` / `SearchListHelper`（这些在分类页会误伤 DOM 或报错）。
+
+`catalogBrandColor()` 增加分类页上色：弹窗内按 `data-id` 精确匹配，品牌卡片内
+按品牌名匹配；靠原有 3 秒定时器覆盖虚拟滚动新渲染出来的行。
+
+样式抽成 `injectCouponBtnStyle()` 供两个页面共用（只注入一次）。
+
+#### 实测验证
+
+判据是点击「应用筛选」后 `POST list.szlcsc.com/category/product` 请求体里
+`brandIdFilter` 的集合与应选集合完全一致：
+
+| 分类页 | 类型 | 品牌总数 | 应选 | 请求实际携带 | 缺失 | 多余 | 结果 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `catalog/11245.html`（色环/插件电感） | 非新人券 | 46 | 9 | 9 | 0 | 0 | PASS |
+| `catalog/11245.html`（色环/插件电感） | 新人券 | 46 | 3 | 3 | 0 | 0 | PASS |
+
+分类页比搜索页快很多：46 个品牌的弹窗约 1.2 秒完成勾选并提交。
+
+#### 搜索页回归
+
+改动后重新验证搜索页，确认未受影响：
+
+| 页面 | 类型 | 品牌总数 | 应选 | 请求实际携带 | 缺失 | 多余 | 结果 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `global.html?k=电阻` | 非新人券 | 570 | 76 | 76 | 0 | 0 | PASS |
+
+#### 已知限制
+
+- 分类页品牌卡片是虚拟滚动，卡片上只能看到当前渲染的约 10 个品牌；
+  想一次看全并批量选，点「更多」进弹窗（脚本自动走这条路）。
+- 若某分类页本身没有品牌数据（卡片显示「没有找到相关的选项」），
+  脚本会提示「当前分类下没有符合条件的品牌」并自动关闭弹窗。
+- 依赖 `[data-id][title]` + `button[role=checkbox]` + 「应用筛选」文案，
+  立创再次重构需同步选择器。
+
 ### v2.1.4
 
 修复搜索页「新人券 / 非新人券」一键多选品牌失效（点击无反应，品牌一个都不勾）。

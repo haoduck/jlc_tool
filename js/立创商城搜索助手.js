@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         JLC_SHOP_SEARCH_TOOL_2.0
 // @namespace    http://tampermonkey.net/
-// @version      2.1.4
+// @version      2.2.0
 // @description  JLC_SHOP_SEARCH_TOOL_2.0.
 // @author       Lx
 // @match        https://so.szlcsc.com/global.html**
@@ -993,7 +993,51 @@
          * list.szlcsc.com/catalog
          */
         static catalogBrandColor() {
-            // 品牌筛选面板（新版 React 结构）：<li title="品牌名"><label><button role="checkbox" value="品牌ID">
+            // === 1. 分类页品牌卡片（rc-virtual-list 虚拟滚动）与筛选弹窗 ===
+            // 分类页结构：
+            //   卡片内 <li title="品牌名">（无 ID，只能按名字匹配）
+            //   弹窗内 <div data-id="品牌ID" title="品牌名"><label><button role="checkbox">
+            // 因此卡片按名字、弹窗优先按 data-id。
+            const colorize = ($el, isNew) => {
+                if ($el.attr('data-coupon-colored') === '1') return;
+                $el.attr('data-coupon-colored', '1').css({
+                    "background-color": isNew ? '#00bfffb8' : '#7fffd4b8'
+                }).addClass(isNew ? 'isNew' : 'isNotNew');
+            };
+
+            // 1a. 分类页筛选弹窗：按 data-id 精确匹配
+            $('div[data-id][title]').each(function () {
+                const $card = $(this);
+                if ($card.find('button[role="checkbox"]').length === 0) return;
+                const brandId = String($card.attr('data-id') || '').trim();
+                const isNew = Base.brandIdCouponMap.get(brandId);
+                if (isNew === undefined) return;
+                const $text = $card.find('div.truncate').first();
+                if ($text.length > 0) colorize($text, isNew);
+            });
+
+            // 1b. 分类页品牌卡片：虚拟列表里的 li，按品牌名匹配
+            const $catalogCard = (() => {
+                const $h2 = $('h2[title="品牌"]');
+                if ($h2.length === 0) return $();
+                let $c = $h2.first().parent();
+                for (let i = 0; i < 5 && $c.length > 0; i++) {
+                    if (String($c.attr('class') || '').includes('h-[290px]')) return $c;
+                    $c = $c.parent();
+                }
+                return $();
+            })();
+            if ($catalogCard.length > 0) {
+                $catalogCard.find('li[title]').each(function () {
+                    const $li = $(this);
+                    const title = String($li.attr('title') || '');
+                    const coupon = Base.allOneCouponMap.get(Util.brandNameProcess(title));
+                    if (!coupon) return;
+                    colorize($li, coupon.isNew);
+                });
+            }
+
+            // === 2. 搜索页品牌筛选面板（React）：<li title><label><button value="品牌ID"> ===
             // 面板每次展开都会重新渲染，旧的 isNew/isNotNew class 会丢失，
             // 因此这里按 brandId 直接给面板内的品牌名加色，不依赖类名残留。
             const $panelBtns = $('li > label > button[role="checkbox"]').filter(function () {
@@ -1140,23 +1184,45 @@
         }
 
         /**
-         * 类目筛选按钮租
+         * 分类页：在品牌筛选卡片上渲染「新人券 / 非新人券」按钮
+         * 分类页（list.szlcsc.com/catalog/xxx.html）的筛选卡片结构：
+         *   <div class="relative h-[290px] ...">
+         *     <div><h2 title="品牌">品牌</h2><button>更多</button></div>
+         *     ...<ul class="rc-virtual-list">...</ul>   <- 虚拟滚动，只渲染约 10 项
+         *   </div>
+         * 与搜索页的 li:contains("品牌") 结构完全不同，所以单独处理。
          */
-        btnsRender() {
-            if ($('#_remind').length === 0) {
-                $('li:contains("品牌"):contains("多选")').append(`
-        <div id='_remind'>
+        catalogBtnsRender() {
+            const $brandCard = this.getCatalogBrandCard();
+            if ($brandCard.length === 0) return;
+            if ($brandCard.find('#_remind').length > 0) return;
+
+            // 放在卡片头部（原「更多」按钮所在行）。
+            // 注意：h2 自带 style="width:197px"，占满整个卡片宽度，所以这里需要把它改成自适应，
+            // 否则塞入额外按钮会让 h2 被 flex 压缩为 0 宽（标题消失）。
+            const $head = $brandCard.find('h2[title="品牌"]').first().parent();
+            if ($head.length === 0) return;
+            $head.css({ 'flex-wrap': 'wrap' });
+            $brandCard.find('h2[title="品牌"]').first().css({ 'width': 'auto', 'flex': '1 1 auto', 'min-width': '0' });
+            $head.append(`
+        <div id='_remind' class='catalog_remind'>
             <span class='row_center get_new_coupon'><p class='new_'></p>新人券</span>
             <span class='row_center get_notnew_coupon'><p class='not_new_'></p>非新人券</span>
         </div>
-        <style>
-        #_remind {
-            display: inline-block;
-            position: absolute;
-            top: 0px;
-            right: 100px;
-            width: 100px;
+        `)
+            this.injectCouponBtnStyle()
+            $('.get_new_coupon').click(() => this.catalogMultiFilterBrand(true))
+            $('.get_notnew_coupon').click(() => this.catalogMultiFilterBrand(false))
         }
+
+        /**
+         * 注入「新人券 / 非新人券」按钮样式（搜索页与分类页共用，只注入一次）
+         * 两页布局不同：搜索页绝对定位在品牌筛选行右侧，分类页横排在品牌卡片头部。
+         */
+        injectCouponBtnStyle() {
+            if ($('#_remind_style').length > 0) return;
+            $('head').append(`
+        <style id='_remind_style'>
         .row_center {
             display: inline-flex;
             align-items: center;
@@ -1176,13 +1242,229 @@
         .get_new_coupon,
         .get_notnew_coupon {
             cursor: pointer;
+            white-space: nowrap;
         }
         .get_new_coupon:hover,
         .get_notnew_coupon:hover {
             background: #e1e1e1;
         }
+        /* 搜索页：绝对定位在品牌筛选行右侧 */
+        #_remind:not(.catalog_remind) {
+            display: inline-block;
+            position: absolute;
+            top: 0px;
+            right: 100px;
+            width: 100px;
+        }
+        /* 分类页：品牌卡片头部，排在「更多」后面 */
+        #_remind.catalog_remind {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            margin-left: auto;
+            padding-left: 6px;
+            font-size: 12px;
+            line-height: 1;
+            color: #0093E6;
+            white-space: nowrap;
+            flex-shrink: 0;
+        }
+        #_remind.catalog_remind .row_center {
+            padding: 2px 3px;
+            border-radius: 2px;
+        }
+        #_remind.catalog_remind .new_,
+        #_remind.catalog_remind .not_new_ {
+            width: 12px;
+            height: 8px;
+            margin-right: 3px;
+        }
         </style>
         `)
+        }
+
+        /**
+         * 分类页：定位「品牌」筛选卡片
+         */
+        getCatalogBrandCard() {
+            const $h2 = $('h2[title="品牌"]');
+            if ($h2.length === 0) return $();
+            let $card = $h2.first().parent();
+            // 向上找到带 h-[290px] 的卡片容器
+            for (let i = 0; i < 5 && $card.length > 0; i++) {
+                if (String($card.attr('class') || '').includes('h-[290px]')) return $card;
+                $card = $card.parent();
+            }
+            return $();
+        }
+
+        /**
+         * 分类页：点「更多」打开品牌筛选弹窗
+         * 弹窗结构：左侧「品牌」tab + 右侧品牌网格（[data-id][title] > label > button[role=checkbox]）
+         * 品牌ID 在卡片自身的 data-id 上，不在 button.value 上（button.value 恒为 "on"）
+         */
+        getCatalogBrandDialog() {
+            // 弹窗是 position: fixed 的大容器，内含「应用筛选」按钮
+            let found = $();
+            $('div').each(function () {
+                const $d = $(this);
+                if ($d.css('position') !== 'fixed') return;
+                if (this.offsetWidth < 800) return;
+                if ($d.find('button:contains("应用筛选")').length === 0) return;
+                found = $d;
+            });
+            return found;
+        }
+
+        /**
+         * 分类页：等待并获取弹窗内可选的品牌卡片
+         * 返回 [{ id, title, $card }]
+         */
+        async waitCatalogBrandCards(maxWaitMs = 8000) {
+            const step = 300;
+            for (let waited = 0; waited <= maxWaitMs; waited += step) {
+                const $dlg = this.getCatalogBrandDialog();
+                if ($dlg.length > 0) {
+                    const cards = [];
+                    $dlg.find('[data-id][title]').each(function () {
+                        const $c = $(this);
+                        // 只取真正的品牌卡片（含 checkbox 的）
+                        if ($c.find('button[role="checkbox"]').length === 0) return;
+                        cards.push({
+                            id: String($c.attr('data-id') || '').trim(),
+                            title: String($c.attr('title') || '').trim(),
+                            $card: $c
+                        });
+                    });
+                    if (cards.length > 0) return cards;
+                }
+                await Util.sleep(step);
+            }
+            return [];
+        }
+
+        /**
+         * 分类页：多选品牌
+         * @param {*} isNew 是否新人券 true/false
+         */
+        async catalogMultiFilterBrand(isNew) {
+            const label = isNew ? '新人券' : '非新人券';
+            const $brandCard = this.getCatalogBrandCard();
+            if ($brandCard.length === 0) {
+                window.$message && window.$message.error('未找到品牌筛选卡片');
+                return;
+            }
+
+            // 1. 点「更多」打开弹窗
+            const $more = $brandCard.find('button:contains("更多")').first();
+            if ($more.length === 0) {
+                window.$message && window.$message.error('未找到品牌「更多」按钮');
+                return;
+            }
+            $more[0].click();
+
+            // 2. 等待弹窗渲染
+            let cards = await this.waitCatalogBrandCards(8000);
+            if (cards.length === 0) {
+                window.$message && window.$message.error('品牌筛选弹窗未渲染出可选项');
+                return;
+            }
+
+            // 3. 计算需要勾选的品牌ID
+            const targetIds = [];
+            for (const item of cards) {
+                if (!item.id) continue;
+                let matched = Base.brandIdCouponMap.get(item.id);
+                if (matched === undefined) {
+                    // 回退按品牌名匹配
+                    const brandName = Util.brandNameProcess(item.title);
+                    const coupon = Base.allOneCouponMap.get(brandName);
+                    if (coupon) matched = coupon.isNew;
+                }
+                if (matched === isNew) targetIds.push(item.id);
+            }
+
+            if (targetIds.length === 0) {
+                window.$message && window.$message.info(`${label}：当前分类下没有符合条件的品牌`);
+                // 关掉弹窗，避免挡住页面
+                this.closeCatalogDialog();
+                return;
+            }
+
+            // 4. 逐个勾选（React 重渲染会让同步连点失效，逐个点并校验）
+            let successCount = 0;
+            for (const brandId of targetIds) {
+                let done = false;
+                for (let attempt = 0; attempt < 3 && !done; attempt++) {
+                    const $dlg = this.getCatalogBrandDialog();
+                    if ($dlg.length === 0) break;
+                    const $card = $dlg.find(`[data-id="${brandId}"][title]`).first();
+                    if ($card.length === 0) break;
+                    const $btn = $card.find('button[role="checkbox"]').first();
+                    if ($btn.length === 0) break;
+                    if ($btn.attr('aria-checked') === 'true') {
+                        done = true;
+                        break;
+                    }
+                    $btn[0].click();
+                    await Util.sleep(80);
+                    const $verifyCard = this.getCatalogBrandDialog().find(`[data-id="${brandId}"][title]`).first();
+                    if ($verifyCard.length > 0 && $verifyCard.find('button[role="checkbox"]').first().attr('aria-checked') === 'true') {
+                        done = true;
+                    }
+                }
+                if (done) successCount++;
+            }
+
+            // 5. 点「应用筛选」
+            await Util.sleep(200);
+            const $dlg = this.getCatalogBrandDialog();
+            if ($dlg.length === 0) {
+                window.$message && window.$message.error('品牌筛选弹窗意外关闭');
+                return;
+            }
+            const $apply = $dlg.find('button:contains("应用筛选")').last();
+            if ($apply.length === 0 || $apply[0].disabled) {
+                window.$message && window.$message.warning(`${label}：未勾选成功，「应用筛选」按钮不可用`);
+                this.closeCatalogDialog();
+                return;
+            }
+            $apply[0].click();
+
+            if (successCount < targetIds.length) {
+                window.$message && window.$message.warning(`${label}：应选 ${targetIds.length} 个品牌，实际选中 ${successCount} 个`);
+            } else {
+                window.$message && window.$message.success(`${label}：已选中 ${successCount} 个品牌`);
+            }
+        }
+
+        /**
+         * 分类页：关闭品牌筛选弹窗（点 X 或 取消）
+         */
+        closeCatalogDialog() {
+            const $dlg = this.getCatalogBrandDialog();
+            if ($dlg.length === 0) return;
+            const $close = $dlg.find('button[aria-label="Close"], button:contains("Close")').first();
+            if ($close.length > 0) {
+                $close[0].click();
+                return;
+            }
+            // 兜底：按 ESC
+            document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        }
+
+        /**
+         * 类目筛选按钮租
+         */
+        btnsRender() {
+            if ($('#_remind').length === 0) {
+                $('li:contains("品牌"):contains("多选")').append(`
+        <div id='_remind'>
+            <span class='row_center get_new_coupon'><p class='new_'></p>新人券</span>
+            <span class='row_center get_notnew_coupon'><p class='not_new_'></p>非新人券</span>
+        </div>
+        `)
+                this.injectCouponBtnStyle()
                 // 多选新人券
                 $('.get_new_coupon').click(() => this.multiFilterBrand(true))
                 // 多选非新人券
@@ -2505,13 +2787,33 @@
         searchListHelper.render();
     }
 
+    // 分类页启动（list.szlcsc.com/catalog/xxx.html）
+    // 分类页的筛选卡片与搜索页完全不同，只做「品牌卡片按钮 + 上色」两件事，
+    // 不执行 appendLeftRowBtns / appendSearchTbBtn / SearchListHelper 等搜索页逻辑。
+    function catalogStart() {
+        const searchPageHelper = new SearchPageHelper();
+        // 优惠券信息获取（品牌ID -> 是否新人券）
+        searchPageHelper.getAllCoupon();
+        // 品牌卡片上「新人券 / 非新人券」按钮
+        searchPageHelper.catalogBtnsRender();
+        // 定时上色（分类页品牌卡片 + 筛选弹窗）
+        if (!catalogBrandColorTaskIsStartStatus) {
+            setInterval(SearchPageHelper.catalogBrandColor, 3000);
+            catalogBrandColorTaskIsStartStatus = true;
+        }
+    }
+
     // 搜索页判断
     let isSearchPage = () => location.href.includes('so.szlcsc.com/global.html') ||
-        location.href.includes('list.szlcsc.com/brand/') ||
-        location.href.includes('list.szlcsc.com/catalog');
+        location.href.includes('list.szlcsc.com/brand/');
+
+    // 分类页判断
+    let isCatalogPage = () => location.href.includes('list.szlcsc.com/catalog');
 
     setInterval(function () {
-        if (isSearchPage()) {
+        if (isCatalogPage()) {
+            catalogStart();
+        } else if (isSearchPage()) {
             searchStart();
         }
     }, 1500)
