@@ -8,6 +8,16 @@
 
 配套 [JLC_CART_TOOL_2.0（Vue 版 4.x）](https://scriptcat.org/zh-CN/script-show-page/4129) 使用，只操作其品牌列表 DOM，不改原脚本。
 
+### v1.2.0
+
+工具栏可拖动。
+
+- **拖动移动**：按住左侧手柄（或工具栏空白处）即可拖动，按钮区域不触发拖动，点击行为不受影响。
+- **位置记忆**：拖完写入 `localStorage`（键 `lc5-bar-pos`），刷新/重新打开购物车仍在原处；换分辨率或缩放后自动夹回可视区内。
+- **双击复位**：双击手柄回到右下角默认位置，并清除记忆。
+
+实现上用的是 Pointer Events + `setPointerCapture`，拖出视口再松手也不会丢事件。双击复位没有用 `dblclick`：`setPointerCapture` 会把 click/dblclick 重定向到 `.bar`，手柄上收不到，改为在 `pointerdown` 里按「400ms 内、位移小于 10px 的两次按下」自行判定。
+
 ### v1.1.0
 
 首个版本。立创商城一个订单最多使用 5 张券，本脚本按「5 个品牌一批」勾选，方便分批下单。

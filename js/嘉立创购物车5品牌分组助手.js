@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         嘉立创购物车5品牌分组助手
 // @namespace    http://tampermonkey.net/
-// @version      1.1.0
-// @description  按 5 个品牌一组选中购物车品牌（立创一单最多 5 张券），支持顺序/随机；配套 JLC_CART_TOOL_2.0（Vue 版 4.x）使用
+// @version      1.2.0
+// @description  按 5 个品牌一组选中购物车品牌（立创一单最多 5 张券），支持顺序/随机；工具栏可拖动；配套 JLC_CART_TOOL_2.0（Vue 版 4.x）使用
 // @author       haoduck
 // @match        https://cart.szlcsc.com/cart/display.html*
 // @icon         https://www.google.com/s2/favicons?sz=64&domain=szlcsc.com
@@ -190,7 +190,18 @@
         box-shadow: 0 6px 20px rgba(0, 0, 0, .16);
         font: 12px/1.4 -apple-system, "Segoe UI", "Microsoft Yahei", sans-serif;
         color: #1f2329;
+        cursor: grab; touch-action: none;
+        user-select: none; -webkit-user-select: none;
       }
+      .bar.dragging { cursor: grabbing; }
+      .bar.dragging .grip { cursor: grabbing; }
+      .grip {
+        flex: 0 0 auto; width: 10px; height: 20px; border-radius: 3px;
+        cursor: grab; color: #aab3c1;
+        background-image: radial-gradient(currentColor 1.1px, transparent 1.1px);
+        background-size: 5px 5px; background-position: 0 2px;
+      }
+      .grip:hover { color: #818b99; }
       button {
         border: 0; border-radius: 7px; padding: 7px 12px; cursor: pointer;
         color: #fff; font-size: 13px; font-weight: 600; white-space: nowrap;
@@ -206,6 +217,7 @@
       .tip.err { color: #d54941; }
     </style>
     <div class="bar">
+      <span class="grip" id="grip" title="按住拖动移动位置，双击复位"></span>
       <button id="go" type="button" title="按品牌列表顺序，选中未选中的前 5 个品牌；会替换当前选择">选 5 个品牌</button>
       <button id="rnd" type="button" title="随机挑 5 个品牌；会替换当前选择">随机 5 个</button>
       <div class="meta">
@@ -217,6 +229,101 @@
   const $ = (id) => shadow.getElementById(id);
   const DEFAULT_TIP = '每单最多 5 张券';
   let msgTimer = null;
+
+  /* ---------------- 拖动 ---------------- */
+  const POS_KEY = 'lc5-bar-pos';
+  const bar = shadow.querySelector('.bar');
+
+  /** 把工具栏放到 left/top，并夹在可视区内 */
+  function placeBar(left, top) {
+    const rect = bar.getBoundingClientRect();
+    const maxLeft = Math.max(0, window.innerWidth - rect.width);
+    const maxTop = Math.max(0, window.innerHeight - rect.height);
+    const x = Math.min(Math.max(0, left), maxLeft);
+    const y = Math.min(Math.max(0, top), maxTop);
+    bar.style.left = `${x}px`;
+    bar.style.top = `${y}px`;
+    bar.style.right = 'auto';
+    bar.style.bottom = 'auto';
+    return { x, y };
+  }
+
+  // 恢复上次拖到的位置（换分辨率/缩放后由 placeBar 自动夹回）
+  try {
+    const saved = JSON.parse(localStorage.getItem(POS_KEY) || 'null');
+    if (saved && Number.isFinite(saved.left) && Number.isFinite(saved.top)) {
+      placeBar(saved.left, saved.top);
+    }
+  } catch (error) { /* 存储不可用时用默认位置 */ }
+
+  let drag = null;
+  let lastGripDown = { at: 0, x: 0, y: 0 };
+
+  /** 复位到右下角默认位置 */
+  function resetBar() {
+    bar.style.left = 'auto';
+    bar.style.top = 'auto';
+    bar.style.right = '16px';
+    bar.style.bottom = '16px';
+    try { localStorage.removeItem(POS_KEY); } catch (error) { /* ignore */ }
+  }
+
+  bar.addEventListener('pointerdown', (event) => {
+    if (event.button !== 0) return;
+    // 按钮上按下留给按钮自己的 click，不进入拖动
+    if (event.target && event.target.closest && event.target.closest('button')) return;
+
+    // 双击手柄复位。不能监听 dblclick：setPointerCapture 会把 click/dblclick
+    // 重定向到 .bar，手柄上收不到；pointerdown 时 target 还是准的。
+    if (event.target && event.target.closest && event.target.closest('#grip')) {
+      const now = Date.now();
+      const near = Math.hypot(event.clientX - lastGripDown.x, event.clientY - lastGripDown.y) < 10;
+      if (now - lastGripDown.at < 400 && near) {
+        lastGripDown.at = 0;
+        resetBar();
+        return;
+      }
+      lastGripDown = { at: now, x: event.clientX, y: event.clientY };
+    }
+
+    const rect = bar.getBoundingClientRect();
+    drag = {
+      pointerId: event.pointerId,
+      dx: event.clientX - rect.left,
+      dy: event.clientY - rect.top,
+    };
+    bar.setPointerCapture(event.pointerId);
+    bar.classList.add('dragging');
+    event.preventDefault();
+  });
+
+  bar.addEventListener('pointermove', (event) => {
+    if (!drag || event.pointerId !== drag.pointerId) return;
+    placeBar(event.clientX - drag.dx, event.clientY - drag.dy);
+  });
+
+  function endDrag(event) {
+    if (!drag || event.pointerId !== drag.pointerId) return;
+    bar.classList.remove('dragging');
+    try { bar.releasePointerCapture(drag.pointerId); } catch (error) { /* ignore */ }
+    const rect = bar.getBoundingClientRect();
+    try {
+      localStorage.setItem(POS_KEY, JSON.stringify({ left: rect.left, top: rect.top }));
+    } catch (error) { /* ignore */ }
+    drag = null;
+  }
+
+  bar.addEventListener('pointerup', endDrag);
+  bar.addEventListener('pointercancel', endDrag);
+  // 在窗口外松手时可能只收到 lostpointercapture，同样落位并保存
+  bar.addEventListener('lostpointercapture', endDrag);
+
+  // 窗口尺寸变化后把工具栏夹回可视区
+  window.addEventListener('resize', () => {
+    if (!bar.style.left) return;
+    const rect = bar.getBoundingClientRect();
+    placeBar(rect.left, rect.top);
+  });
 
   function showMsg(text, isError) {
     const msg = $('msg');
